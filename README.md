@@ -32,3 +32,13 @@ Les deux approches utilisent le même réseau et les mêmes facteurs de source :
 - le DRM minimise l’énergie $\int_0^1 (\frac12 N_x^2-fN)\,dx$.
 
 Les fréquences des neurones `sin` sont fixées et seuls les poids de sortie sont entraînés avec L-BFGS. Dans cet exemple convexe, les deux approches convergent vers les mêmes cibles. Le notebook vérifie aussi que les prédictions biaisées restent éloignées de la solution exacte.
+
+### Biais cohérent avec la quadrature
+
+Le notebook conserve les exemples à biais imposé et ajoute un calcul de ε à partir :
+
+- de la règle de Simpson pour les éléments finis ;
+- des points de collocation et du poids moyen pour le PINN ;
+- des points et des poids trapézoïdaux pour le DRM.
+
+Des modèles supplémentaires utilisent ces biais cohérents. Les ε sont ainsi calculés à partir des points et des poids de quadrature réellement utilisés.
