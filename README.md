@@ -8,19 +8,27 @@ Le fichier `notebooks/convergence_solution_biaisee.ipynb` compare la convergence
 
 Il contient :
 
-- un problème de Poisson en dimension un avec solution exacte `sin(pi x)` ;
+- un problème de Poisson en dimension un avec solution exacte construite à partir de fonctions `sin` ;
 - une méthode par éléments finis P1 avec raffinement du maillage ;
-- un réseau à une couche cachée et un neurone avec activation `sin` ;
-- un réseau à une couche cachée et plusieurs neurones `sin`, avec un biais mode par mode ;
-- des graphiques optionnels et des assertions de vérification.
+- un réseau PyTorch à une couche cachée avec activation `sin` ;
+- une approche PINN-like basée sur le résidu fort ;
+- une approche DRM-like basée sur la minimisation de l’énergie faible ;
+- la comparaison des prédictions PINN et DRM pour une source exacte et une source biaisée ;
+- des graphiques et des assertions de vérification.
 
 ### Exécution
 
-Ouvre le notebook et exécute les cellules dans l’ordre. Les calculs utilisent uniquement la bibliothèque standard Python. Matplotlib est optionnel pour les graphiques.
+Ouvre le notebook et exécute les cellules dans l’ordre. Les calculs par éléments finis utilisent uniquement la bibliothèque standard Python. La partie ML nécessite PyTorch. Matplotlib est nécessaire pour les graphiques.
 
-La dernière cellule de code vérifie notamment que :
+```bash
+python -m pip install torch matplotlib
+```
 
-- la solution exacte est approchée lorsque le maillage est raffiné ;
-- la solution biaisée converge vers sa propre cible `(1 + epsilon) u` ;
-- l’erreur de la solution biaisée par rapport à la vraie solution reste non nulle ;
-- les poids du réseau convergent vers les valeurs exactes ou biaisées attendues.
+### Comparaison PINN/DRM
+
+Les deux approches utilisent le même réseau et les mêmes facteurs de source :
+
+- le PINN minimise le résidu fort $-N_{xx}-f$ ;
+- le DRM minimise l’énergie $\int_0^1 (\frac12 N_x^2-fN)\,dx$.
+
+Les fréquences des neurones `sin` sont fixées et seuls les poids de sortie sont entraînés avec L-BFGS. Dans cet exemple convexe, les deux approches convergent vers les mêmes cibles. Le notebook vérifie aussi que les prédictions biaisées restent éloignées de la solution exacte.
