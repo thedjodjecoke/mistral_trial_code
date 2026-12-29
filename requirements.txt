@@ -1,0 +1,12 @@
+streamlit
+plotly
+torch
+numpy
+pykan
+scikit-learn
+matplotlib
+scipy
+pandas
+seaborn
+pyyaml
+tqdm
