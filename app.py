@@ -1,4 +1,4 @@
-"""App Streamlit : KAN (pykan) + PINN 1D avec points de controle modifiables en direct.
+"""App Streamlit : KAN [1, 5, 1] + PINN 1D avec modification manuelle des paramètres.
 
 Lancer avec :
     streamlit run app.py
@@ -6,139 +6,242 @@ Lancer avec :
 
 import math
 
+import numpy as np
+import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 import torch
 
 from pinn import CONTROL_POINTS, forcing, predict, train_pinn
 
-st.set_page_config(page_title="KAN + PINN 1D", layout="wide")
+PARAM_NAMES = ("coef", "scale_base", "scale_sp")
+WIDTH = (1, 5, 1)
 
-st.title("KAN + PINN 1D — points de contrôle interactifs")
+
+def parameter_snapshot(model):
+    return [
+        {name: getattr(layer, name).detach().clone() for name in PARAM_NAMES}
+        for layer in model.act_fun
+    ]
+
+
+def restore_parameters(model, snapshot):
+    with torch.no_grad():
+        for layer, saved in zip(model.act_fun, snapshot):
+            for name in PARAM_NAMES:
+                getattr(layer, name).copy_(saved)
+
+
+def parameter_frame(tensor, param_name):
+    records = []
+    if param_name == "coef" and tensor.ndim == 3:
+        for in_idx, out_idx, coef_idx in np.ndindex(tuple(tensor.shape)):
+            records.append(
+                {
+                    "entrée": in_idx + 1,
+                    "sortie": out_idx + 1,
+                    "coefficient": coef_idx + 1,
+                    "valeur": float(tensor[in_idx, out_idx, coef_idx].item()),
+                }
+            )
+    else:
+        for in_idx, out_idx in np.ndindex(tuple(tensor.shape)):
+            records.append(
+                {
+                    "entrée": in_idx + 1,
+                    "sortie": out_idx + 1,
+                    "valeur": float(tensor[in_idx, out_idx].item()),
+                }
+            )
+    return pd.DataFrame(records)
+
+
+def apply_parameter_edits(layer, param_name, edited):
+    parameter = getattr(layer, param_name)
+    current = parameter.detach().cpu().numpy().reshape(-1)
+    values = pd.to_numeric(edited["valeur"], errors="coerce").to_numpy(dtype=np.float32)
+    if values.shape != current.shape:
+        return
+    values = np.where(np.isnan(values), current, values)
+    if np.allclose(values, current, rtol=0.0, atol=1e-6):
+        return
+    updated = torch.tensor(
+        values, dtype=parameter.dtype, device=parameter.device
+    ).reshape(parameter.shape)
+    with torch.no_grad():
+        parameter.copy_(updated)
+
+
+st.set_page_config(page_title="KAN [1,5,1] + PINN 1D", layout="wide")
+
+st.title("KAN [1, 5, 1] + PINN 1D — modification manuelle des paramètres")
 st.markdown(
     """
 Équation résolue : **-u''(x) = f(x)** sur ]0,1[ avec **u(0) = u(1) = 0** et f(x) = π² sin(πx).
 Solution exacte : **u(x) = sin(πx)**.
 
-Un KAN (package `pykan`) est entraîné comme un PINN : perte de physique + conditions
-aux limites + **points de contrôle**. Modifie les valeurs des points de contrôle
-dans la barre latérale et observe l'impact sur la prédiction.
+Le réseau est entraîné une première fois. Ensuite, modifie directement les paramètres
+**coef**, **scale_base** ou **scale_sp** dans le tableau : la prédiction est recalculée
+sans réentraînement et sans appel à l'optimiseur.
 """
 )
-
-# ---------------------------------------------------------------------------
-# Barre latérale : points de contrôle et hyperparamètres
-# ---------------------------------------------------------------------------
-st.sidebar.header("Points de contrôle")
-control_x = [p[0] for p in CONTROL_POINTS]
-control_y = []
-for x, y_exact in CONTROL_POINTS:
-    control_y.append(
-        st.sidebar.slider(
-            f"u({x:g})  (exact : {y_exact:.3f})",
-            min_value=-1.5,
-            max_value=1.5,
-            value=round(y_exact, 3),
-            step=0.01,
-            key=f"control_{x}",
-        )
-    )
 
 st.sidebar.header("Entraînement")
-control_weight = st.sidebar.slider("Poids des points de contrôle", 0.0, 100.0, 10.0, 1.0)
+st.sidebar.write("Architecture : **[1, 5, 1]**")
 n_iter = st.sidebar.slider("Itérations Adam", 100, 5000, 500, 100)
-auto_retrain = st.sidebar.checkbox("Réentraîner automatiquement", value=True)
-retrain_button = st.sidebar.button("Réentraîner")
-
+retrain = st.sidebar.button("Entraîner / Réentraîner", key="train_model")
 st.sidebar.markdown(
     """
-**À essayer**
-- Laisse les points sur la solution exacte : la prédiction la retrouve.
-- Force u(0.5) = 0 : la physique déforme toute la courbe.
-- Mets le poids des points de contrôle à 0 : ils sont ignorés.
+L’entraînement n’est lancé qu’au chargement initial ou avec ce bouton.
+Les modifications manuelles des paramètres ne le déclenchent pas.
 """
 )
 
+if retrain or "model" not in st.session_state:
+    with st.spinner("Entraînement initial du KAN-PINN..."):
+        model, losses = train_pinn(
+            [point[1] for point in CONTROL_POINTS],
+            control_weight=10.0,
+            n_iter=n_iter,
+            width=WIDTH,
+            grid=5,
+            k=3,
+        )
+    st.session_state["model"] = model
+    st.session_state["losses"] = losses
+    st.session_state["trained_params"] = parameter_snapshot(model)
+    st.session_state["trained_prediction"] = None
+    st.session_state["editor_version"] = st.session_state.get("editor_version", 0) + 1
+    st.rerun()
 
-# ---------------------------------------------------------------------------
-# Entraînement (mis en cache dans la session)
-# ---------------------------------------------------------------------------
-def train_if_needed():
-    key = (tuple(control_y), control_weight, n_iter)
-    forced = st.session_state.get("force_retrain", False)
-    st.session_state["force_retrain"] = False
+model = st.session_state["model"]
+losses = st.session_state["losses"]
 
-    params_changed = st.session_state.get("key") != key
-    should_train = (
-        "model" not in st.session_state
-        or forced
-        or retrain_button
-        or (auto_retrain and params_changed)
-    )
-    if should_train:
-        with st.spinner("Entraînement du KAN-PINN en cours..."):
-            model, losses = train_pinn(
-                control_y,
-                control_x=control_x,
-                control_weight=control_weight,
-                n_iter=n_iter,
-            )
-        st.session_state["model"] = model
-        st.session_state["losses"] = losses
-        st.session_state["key"] = key
-    elif params_changed and not auto_retrain:
-        st.info("Points de contrôle modifiés : clique sur « Réentraîner ».")
+if st.session_state.get("trained_prediction") is None:
+    _, trained_u, _ = predict(model, 200)
+    st.session_state["trained_prediction"] = trained_u.detach().clone()
+trained_u = st.session_state["trained_prediction"]
 
-    return st.session_state["model"], st.session_state["losses"]
+st.subheader("Modifier les paramètres sans réentraînement")
+st.write(
+    "Choisis une couche et un tenseur, puis modifie les cellules de la colonne **Valeur**. "
+    "La courbe après modification se met à jour automatiquement."
+)
 
+if st.button("Restaurer les paramètres entraînés", key="reset_parameters"):
+    restore_parameters(model, st.session_state["trained_params"])
+    st.session_state["editor_version"] = st.session_state.get("editor_version", 0) + 1
+    st.rerun()
 
-if retrain_button:
-    st.session_state["force_retrain"] = True
+layer_idx = st.selectbox(
+    "Couche",
+    options=list(range(len(model.act_fun))),
+    format_func=lambda idx: (
+        f"Couche {idx + 1} : {model.act_fun[idx].in_dim} → {model.act_fun[idx].out_dim}"
+    ),
+)
+param_labels = {
+    "coef": "coef — coefficients de spline",
+    "scale_base": "scale_base — partie SiLU",
+    "scale_sp": "scale_sp — partie spline",
+}
+param_name = st.selectbox(
+    "Paramètre",
+    options=PARAM_NAMES,
+    format_func=lambda name: param_labels[name],
+)
+layer = model.act_fun[layer_idx]
+parameter = getattr(layer, param_name)
+frame = parameter_frame(parameter.detach(), param_name)
+editor_key = (
+    f"parameter_editor_{st.session_state.get('editor_version', 0)}_"
+    f"{layer_idx}_{param_name}"
+)
+edited = st.data_editor(
+    frame,
+    key=editor_key,
+    num_rows="fixed",
+    disabled=[column for column in frame.columns if column != "valeur"],
+    column_config={
+        "valeur": st.column_config.NumberColumn(
+            "Valeur", step=0.01, format="%.6f"
+        )
+    },
+    use_container_width=True,
+)
+apply_parameter_edits(layer, param_name, edited)
 
-model, losses = train_if_needed()
-
-# ---------------------------------------------------------------------------
-# Résultats
-# ---------------------------------------------------------------------------
 x, u_pred, u_xx = predict(model, 200)
 x_np = x.numpy().ravel()
 u_np = u_pred.numpy().ravel()
-u_exact_np = torch.sin(math.pi * x).detach().numpy().ravel()
+trained_np = trained_u.numpy().ravel()
+u_exact_np = torch.sin(math.pi * x).numpy().ravel()
 residual_np = (-u_xx - forcing(x)).detach().numpy().ravel()
-error_max = float(abs(u_pred - torch.sin(math.pi * x)).max())
+error_max = float((u_pred - torch.sin(math.pi * x)).abs().max())
+error_trained = float((trained_u - torch.sin(math.pi * x)).abs().max())
 
 col1, col2 = st.columns(2)
 
 with col1:
     fig = go.Figure()
     fig.add_trace(
-        go.Scatter(x=x_np, y=u_exact_np, mode="lines", name="Solution exacte sin(πx)",
-                   line=dict(dash="dash", color="gray"))
+        go.Scatter(
+            x=x_np,
+            y=u_exact_np,
+            mode="lines",
+            name="Solution exacte sin(πx)",
+            line=dict(dash="dash", color="gray"),
+        )
     )
     fig.add_trace(
-        go.Scatter(x=x_np, y=u_np, mode="lines", name="Prédiction KAN-PINN",
-                   line=dict(color="royalblue", width=2))
+        go.Scatter(
+            x=x_np,
+            y=trained_np,
+            mode="lines",
+            name="Prédiction entraînée",
+            line=dict(dash="dot", color="darkgray"),
+        )
     )
     fig.add_trace(
-        go.Scatter(x=control_x, y=control_y, mode="markers+text", name="Points de contrôle",
-                   text=[f"u({c:g})" for c in control_x], textposition="top center",
-                   marker=dict(size=12, color="crimson", symbol="circle"))
+        go.Scatter(
+            x=x_np,
+            y=u_np,
+            mode="lines",
+            name="Prédiction après modification",
+            line=dict(color="royalblue", width=2),
+        )
     )
-    fig.update_layout(title="u(x) : prédiction vs solution exacte", xaxis_title="x", yaxis_title="u(x)")
+    fig.update_layout(
+        title="u(x) : avant / après modification des paramètres",
+        xaxis_title="x",
+        yaxis_title="u(x)",
+    )
     st.plotly_chart(fig, use_container_width=True)
 
 with col2:
     fig_res = go.Figure()
     fig_res.add_trace(
-        go.Scatter(x=x_np, y=residual_np, mode="lines", name="-u'' - f", line=dict(color="darkorange"))
+        go.Scatter(
+            x=x_np,
+            y=residual_np,
+            mode="lines",
+            name="-u'' - f",
+            line=dict(color="darkorange"),
+        )
     )
     fig_res.add_hline(y=0, line=dict(dash="dash", color="gray"))
-    fig_res.update_layout(title="Résidu de l'équation -u''(x) - f(x)", xaxis_title="x")
+    fig_res.update_layout(
+        title="Résidu après modification : -u''(x) - f(x)", xaxis_title="x"
+    )
     st.plotly_chart(fig_res, use_container_width=True)
 
-st.subheader("Pertes finales")
+st.subheader("Résultats")
 m1, m2, m3, m4 = st.columns(4)
-m1.metric("Physique", f"{losses['phys']:.3e}")
-m2.metric("Conditions aux limites", f"{losses['bc']:.3e}")
-m3.metric("Points de contrôle", f"{losses['data']:.3e}")
-m4.metric("Erreur max vs exact", f"{error_max:.3e}")
+m1.metric("Erreur max actuelle", f"{error_max:.3e}")
+m2.metric("Erreur max entraînée", f"{error_trained:.3e}")
+m3.metric("Perte physique à l'entraînement", f"{losses['phys']:.3e}")
+m4.metric("Perte totale à l'entraînement", f"{losses['total']:.3e}")
+st.caption(
+    "Les pertes affichées sont celles de l’entraînement ; elles ne sont pas recalculées "
+    "après les modifications manuelles."
+)

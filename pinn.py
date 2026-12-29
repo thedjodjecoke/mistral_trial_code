@@ -48,7 +48,14 @@ def train_pinn(
         control_x = [p[0] for p in CONTROL_POINTS]
     torch.manual_seed(seed)
 
-    model = KAN(width=list(width), grid=grid, k=k)
+    model = KAN(
+        width=list(width),
+        grid=grid,
+        k=k,
+        seed=seed,
+        symbolic_enabled=False,
+        auto_save=False,
+    )
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
 
     x_r = torch.linspace(0.0, 1.0, n_collocation).unsqueeze(1).requires_grad_(True)
