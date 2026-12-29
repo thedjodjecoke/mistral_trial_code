@@ -42,3 +42,5 @@ Le notebook conserve les exemples à biais imposé et ajoute un calcul de ε à 
 - des points et des poids trapézoïdaux pour le DRM.
 
 Des modèles supplémentaires utilisent ces biais cohérents. Les ε sont ainsi calculés à partir des points et des poids de quadrature réellement utilisés.
+
+Les derniers graphiques représentent les erreurs absolues en échelle logarithmique pour les modèles cohérents PINN et DRM, plutôt que de superposer toutes les prédictions.
